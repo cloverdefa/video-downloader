@@ -18,6 +18,7 @@ use crate::{
 };
 
 const MAX_LOG_LINES: usize = 12;
+const REPAINT_INTERVAL: Duration = Duration::from_millis(120);
 
 pub struct DownloaderApp {
     pub url: String,
@@ -36,6 +37,8 @@ pub struct DownloaderApp {
     /// 剛下載完成時的保存路徑；有值時介面會切換為「下載完成」版面。
     pub completed_dir: Option<PathBuf>,
 
+    /// 下一次繪製網址欄時要讓它取得鍵盤焦點（啟動、重置、關閉視窗後）。
+    focus_url: bool,
     child: Option<std::process::Child>,
     logs: Vec<String>,
     should_exit: bool,
@@ -73,12 +76,66 @@ impl DownloaderApp {
             settings: Settings::load(),
             uninstall_targets: None,
             completed_dir: None,
+            // 啟動即聚焦網址欄，使用者可直接 Ctrl+V。
+            focus_url: true,
             child: None,
             logs: Vec::new(),
             should_exit: false,
             rx,
             tx,
         }
+    }
+
+    // ---------------------------------------------------------------- 網址輸入
+
+    /// 要求下一次繪製網址欄時取得焦點。
+    pub fn request_url_focus(&mut self) {
+        self.focus_url = true;
+    }
+
+    /// 由 UI 在網址欄實際繪製時呼叫；取走旗標，只聚焦一次。
+    pub fn take_url_focus_request(&mut self) -> bool {
+        std::mem::take(&mut self.focus_url)
+    }
+
+    /// 設定新網址，並離開「下載完成」狀態。
+    fn set_url(&mut self, text: &str) {
+        self.url = text.trim().to_owned();
+        self.completed_dir = None;
+    }
+
+    /// 右鍵選單的「貼上網址」。
+    pub fn paste_url(&mut self) {
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+            Ok(text) => self.set_url(&text),
+            Err(error) => self.error = Some(format!("無法讀取剪貼簿：{error}")),
+        }
+    }
+
+    /// 全域 Ctrl+V：網址欄沒有焦點時（例如剛點過按鈕或空白處），
+    /// 仍可直接把剪貼簿內容貼進網址欄。網址欄有焦點時交給 TextEdit 自己處理，
+    /// 避免重複貼上。
+    fn poll_global_paste(&mut self, ctx: &egui::Context) {
+        let pasted = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+
+        let Some(text) = pasted else {
+            return;
+        };
+
+        let url_has_focus = ctx.memory(|memory| memory.has_focus(ui::url_input_id()));
+        let url_visible = !self.busy && self.uninstall_targets.is_none();
+
+        if url_has_focus || !url_visible || text.trim().is_empty() {
+            return;
+        }
+
+        self.set_url(&text);
+        self.request_url_focus();
     }
 
     // ---------------------------------------------------------------- 設定
@@ -144,6 +201,7 @@ impl DownloaderApp {
 
     pub fn cancel_uninstall(&mut self) {
         self.uninstall_targets = None;
+        self.request_url_focus();
     }
 
     pub fn confirm_uninstall(&mut self) {
@@ -226,6 +284,7 @@ impl DownloaderApp {
         self.completed_dir = None;
         self.progress = 0.0;
         self.status = "已取消下載".into();
+        self.request_url_focus();
     }
 
     /// 精簡版面的主按鈕：下載中取消、完成後開啟資料夾、其餘開始下載。
@@ -252,16 +311,7 @@ impl DownloaderApp {
         self.title.clear();
         self.status.clear();
         self.progress = 0.0;
-    }
-
-    pub fn paste_url(&mut self) {
-        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
-            Ok(text) => {
-                self.url = text.trim().to_owned();
-                self.completed_dir = None;
-            }
-            Err(error) => self.error = Some(format!("無法讀取剪貼簿：{error}")),
-        }
+        self.request_url_focus();
     }
 
     fn kill_child(&mut self) {
@@ -349,6 +399,7 @@ impl DownloaderApp {
                 } else {
                     format!("{error}\n\n{details}")
                 });
+                self.request_url_focus();
             }
         }
     }
@@ -397,12 +448,13 @@ fn missing_tool_message(display: &str, tool: &str) -> String {
 impl eframe::App for DownloaderApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.poll_global_paste(ctx);
 
         if self.should_exit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        ctx.request_repaint_after(Duration::from_millis(120));
+        ctx.request_repaint_after(REPAINT_INTERVAL);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
