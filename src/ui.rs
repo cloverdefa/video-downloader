@@ -9,6 +9,13 @@ use crate::{
     theme::PALETTE,
 };
 
+/// 網址輸入欄的固定 id；`app.rs` 用它判斷目前是否有焦點。
+const URL_INPUT_ID: &str = "url_input";
+
+pub fn url_input_id() -> egui::Id {
+    egui::Id::new(URL_INPUT_ID)
+}
+
 /// 依視窗大小計算的版面參數。
 struct Metrics {
     compact: bool,
@@ -40,6 +47,11 @@ impl Metrics {
     /// 將基準尺寸依比例縮放。
     fn s(&self, value: f32) -> f32 {
         value * self.scale
+    }
+
+    /// 縮放後取整，用於 `Margin`。
+    fn s_i8(&self, value: f32) -> i8 {
+        self.s(value).round() as i8
     }
 }
 
@@ -91,7 +103,13 @@ fn section_label(ui: &mut egui::Ui, m: &Metrics, text: &str) {
 }
 
 /// 主要操作按鈕：粗體文字、指定底色。
-fn action_button(m: &Metrics, label: &str, font_size: f32, fill: Color32, min_size: Vec2) -> Button<'static> {
+fn action_button(
+    m: &Metrics,
+    label: &str,
+    font_size: f32,
+    fill: Color32,
+    min_size: Vec2,
+) -> Button<'static> {
     Button::new(RichText::new(label).size(m.s(font_size)).strong())
         .fill(fill)
         .min_size(min_size)
@@ -109,6 +127,10 @@ fn progress_bar(progress: f32, height: f32) -> egui::ProgressBar {
         .text(format!("{progress:.1}%"))
 }
 
+/// 網址輸入欄。
+///
+/// - 固定 id，讓 `app.rs` 能判斷焦點。
+/// - 啟動、重置或關閉視窗後會自動取得焦點，使用者可直接 Ctrl+V。
 fn url_input(
     app: &mut DownloaderApp,
     ui: &mut egui::Ui,
@@ -118,11 +140,16 @@ fn url_input(
 ) -> egui::Response {
     let entry = ui.add(
         egui::TextEdit::singleline(&mut app.url)
+            .id(url_input_id())
             .hint_text(hint)
             .font(egui::FontId::proportional(font_size))
             .desired_width(f32::INFINITY)
             .margin(margin),
     );
+
+    if app.take_url_focus_request() {
+        entry.request_focus();
+    }
 
     // 修改網址代表要開始新的下載，離開「下載完成」狀態。
     if entry.changed() {
@@ -206,26 +233,33 @@ fn header(app: &mut DownloaderApp, ui: &mut egui::Ui, m: &Metrics) {
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // 更新中顯示進度；有新版時以「有新版」按鈕取代版本按鈕。
-            if let Some(progress) = app.update.install_progress() {
-                ui.label(
-                    RichText::new(format!("更新中 {progress:.0}%"))
-                        .size(m.s(12.0))
-                        .color(PALETTE.accent),
-                );
-            } else if app.update.has_update() {
-                let label = RichText::new("● 有新版").size(m.s(12.0)).color(PALETTE.accent);
-                if ui.small_button(label).clicked() {
-                    app.open_versions();
-                }
-            } else {
-                let label = format!("版本 v{}", embedded::APP_VERSION);
-                if ui.small_button(label).clicked() {
-                    app.open_versions();
-                }
-            }
+            version_badge(app, ui, m);
         });
     });
+}
+
+/// 標題列右側：更新進度、「有新版」按鈕，或一般的版本按鈕。
+fn version_badge(app: &mut DownloaderApp, ui: &mut egui::Ui, m: &Metrics) {
+    if let Some(progress) = app.update.install_progress() {
+        ui.label(
+            RichText::new(format!("更新中 {progress:.0}%"))
+                .size(m.s(12.0))
+                .color(PALETTE.accent),
+        );
+        return;
+    }
+
+    let label = if app.update.has_update() {
+        RichText::new("● 有新版")
+            .size(m.s(12.0))
+            .color(PALETTE.accent)
+    } else {
+        RichText::new(format!("版本 v{}", embedded::APP_VERSION))
+    };
+
+    if ui.small_button(label).clicked() {
+        app.open_versions();
+    }
 }
 
 /// 輸入與下載中的版面：網址、保存路徑、下載類型與操作按鈕。
@@ -244,7 +278,7 @@ fn input_panel(app: &mut DownloaderApp, ui: &mut egui::Ui, m: &Metrics) {
             egui::vec2(m.s(12.0), m.s(12.0)),
         );
         ui.label(
-            RichText::new("提示：在網址欄按右鍵可貼上剪貼簿內容")
+            RichText::new("提示：開啟後可直接按 Ctrl+V 貼上網址；也可在網址欄按右鍵貼上")
                 .size(m.s(11.0))
                 .color(PALETTE.muted),
         );
@@ -418,10 +452,7 @@ fn status_panel(app: &DownloaderApp, ui: &mut egui::Ui, m: &Metrics, width: f32)
     Frame::NONE
         .fill(PALETTE.panel)
         .stroke(Stroke::new(1.0, PALETTE.panel_border))
-        .inner_margin(Margin::symmetric(
-            m.s(10.0).round() as i8,
-            m.s(8.0).round() as i8,
-        ))
+        .inner_margin(Margin::symmetric(m.s_i8(10.0), m.s_i8(8.0)))
         .show(ui, |ui| {
             ui.set_min_width(width);
             ui.set_max_width(width);
@@ -480,6 +511,11 @@ fn versions_window(app: &mut DownloaderApp, ctx: &egui::Context) {
         });
 
     app.versions_open = open;
+
+    // 關閉視窗後把焦點還給網址欄。
+    if !open {
+        app.request_url_focus();
+    }
 }
 
 /// 版本視窗中的更新區塊：狀態、進度、更新內容與操作按鈕。
@@ -600,7 +636,9 @@ fn error_window(app: &mut DownloaderApp, ctx: &egui::Context) {
             }
         });
 
-    if !open {
+    // 視窗被關閉（按鈕或右上角 X）後，把焦點還給網址欄。
+    if !open || app.error.is_none() {
         app.error = None;
+        app.request_url_focus();
     }
 }
