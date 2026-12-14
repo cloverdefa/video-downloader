@@ -13,7 +13,7 @@ use crate::{
 const URL_INPUT_ID: &str = "url_input";
 
 pub fn url_input_id() -> egui::Id {
-    egui::Id::new(URL_INPUT_ID)
+    egui::Id::unique(URL_INPUT_ID)
 }
 
 /// 依視窗大小計算的版面參數。
@@ -120,6 +120,18 @@ fn secondary_button(m: &Metrics, label: &str, font_size: f32, min_size: Vec2) ->
     Button::new(RichText::new(label).size(m.s(font_size))).min_size(min_size)
 }
 
+/// 關閉應用程式。下載中會先取消下載；安裝更新時停用，避免更新中斷。
+fn close_button(app: &mut DownloaderApp, ui: &mut egui::Ui, button: Button<'static>) {
+    let enabled = app.update.install_progress().is_none();
+
+    if ui.add_enabled(enabled, button).clicked() {
+        if app.busy {
+            app.cancel();
+        }
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
 fn progress_bar(progress: f32, height: f32) -> egui::ProgressBar {
     egui::ProgressBar::new((progress / 100.0).clamp(0.0, 1.0))
         .fill(PALETTE.accent)
@@ -196,10 +208,19 @@ fn compact_view(app: &mut DownloaderApp, ui: &mut egui::Ui, m: &Metrics) {
             ("開始下載", PALETTE.accent)
         };
 
-        let min_size = egui::vec2(ui.available_width(), m.s(40.0));
-        if ui.add(action_button(m, label, 14.0, color, min_size)).clicked() {
-            app.toggle_download();
-        }
+        // 主按鈕與關閉按鈕並排，避免小視窗高度不夠。
+        ui.horizontal(|ui| {
+            let close_width = m.s(80.0);
+            let main_width = ui.available_width() - close_width - ui.spacing().item_spacing.x;
+
+            let min_size = egui::vec2(main_width, m.s(40.0));
+            if ui.add(action_button(m, label, 14.0, color, min_size)).clicked() {
+                app.toggle_download();
+            }
+
+            let close = secondary_button(m, "關閉程式", 13.0, egui::vec2(close_width, m.s(40.0)));
+            close_button(app, ui, close);
+        });
     });
 }
 
@@ -233,6 +254,9 @@ fn header(app: &mut DownloaderApp, ui: &mut egui::Ui, m: &Metrics) {
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // right_to_left 版面中，先加入的元件會在最右邊。
+            let close = secondary_button(m, "關閉程式", 12.0, Vec2::ZERO);
+            close_button(app, ui, close);
             version_badge(app, ui, m);
         });
     });
