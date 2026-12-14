@@ -13,7 +13,7 @@ use crate::{
 const URL_INPUT_ID: &str = "url_input";
 
 pub fn url_input_id() -> egui::Id {
-    egui::Id::new(URL_INPUT_ID)
+    egui::Id::unique(URL_INPUT_ID)
 }
 
 /// 依視窗大小計算的版面參數。
